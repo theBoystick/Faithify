@@ -42,11 +42,19 @@ Une copie cohérente de la base, des fichiers stockés et du dossier d’import 
 
 La base et les fichiers sont stockés sur cet ordinateur; il n’y a ni envoi de courriel d’invitation, ni synchronisation cloud, ni service distant de sauvegarde. Le mot de passe provisoire d’un responsable est remis dans l’interface lors de sa création. Avant une mise en ligne, il faudra déployer le service derrière HTTPS, configurer des sauvegardes et prévoir le renouvellement des mots de passe.
 
-## Déploiement Render
+## Déploiement Azure App Service
 
-Le dépôt inclut `render.yaml` pour créer le service Node sur le plan gratuit. Relier le dépôt GitHub privé à Render et déployer le blueprint. Render demandera les variables `FAITHIFY_ADMIN_EMAIL` et `FAITHIFY_ADMIN_PASSWORD`; les saisir directement dans Render, jamais dans GitHub ou dans un fichier du dépôt.
+Créer une Web App Linux avec Node.js 22 ou plus récent et la commande de démarrage `node server.mjs`. Dans **Configuration > Application settings**, ajouter :
 
-Les fichiers locaux `Predication/`, les PDF, `.env`, la base SQLite et les audios stockés sont exclus du dépôt. Le site démarre donc avec un catalogue vide; ajouter ensuite les audios depuis l’espace responsable.
+- `NODE_ENV` = `production`
+- `FAITHIFY_HOST` = `0.0.0.0`
+- `FAITHIFY_DATA_DIR` = `/home/faithify/data`
+- `FAITHIFY_AUDIO_DIR` = `/home/faithify/audio`
+- `FAITHIFY_ADMIN_EMAIL` = l’adresse du compte administrateur
+- `FAITHIFY_ADMIN_PASSWORD` = un mot de passe unique et privé
+- `WEBSITES_ENABLE_APP_SERVICE_STORAGE` = `true`
 
-Render Free met le service en veille après 15 minutes sans trafic et efface les fichiers locaux lors des redémarrages. La base SQLite et les fichiers audio ne sont donc pas persistants sur ce plan. Utiliser cette instance pour une démonstration uniquement; ne pas y conserver de données importantes.
+Laisser le stockage `/home` de l’App Service activé pour conserver la base SQLite et les audios. Garder une seule instance pour cette version SQLite. La base et les fichiers audio locaux sont exclus du dépôt : le site démarrera avec un catalogue vide.
+
+Dans **Settings > Secrets and variables > Actions** du dépôt GitHub privé, ajouter `AZURE_WEBAPP_NAME` et `AZURE_WEBAPP_PUBLISH_PROFILE`. Le workflow `.github/workflows/deploy-azure.yml` déploiera ensuite chaque push sur `main`. Saisir le mot de passe administrateur uniquement dans les paramètres Azure, jamais dans GitHub ni dans un fichier du dépôt.
 
