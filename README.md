@@ -1,4 +1,4 @@
-﻿# Faithify — front-end et backend local
+# Faithify — front-end et backend local
 
 Faithify est une bibliothèque web de prédications audio avec un catalogue public, un espace paroisse et une console de modération. Le prototype utilise le style sombre et éditorial de la maquette, avec une navigation latérale repliable, des icônes SVG et un lecteur audio.
 
@@ -42,7 +42,22 @@ Une copie cohérente de la base, des fichiers stockés et du dossier d’import 
 
 La base et les fichiers sont stockés sur cet ordinateur; il n’y a ni envoi de courriel d’invitation, ni synchronisation cloud, ni service distant de sauvegarde. Le mot de passe provisoire d’un responsable est remis dans l’interface lors de sa création. Avant une mise en ligne, il faudra déployer le service derrière HTTPS, configurer des sauvegardes et prévoir le renouvellement des mots de passe.
 
-## Déploiement Azure App Service
+## Déploiement sur Render (Web Service + Google Drive)
+
+Le fichier `render.yaml` configure Faithify en Web Service Node.js sur Render :
+
+1. Pousser le dépôt sur GitHub (privé ou public).
+2. Sur Render, créer un **Web Service** (ou **Blueprint** via `render.yaml`) avec la commande `node server.mjs` et le health check `/api/health`.
+3. Ajouter les variables d’environnement dans Render :
+   - `NODE_ENV` = `production`
+   - `FAITHIFY_HOST` = `0.0.0.0`
+   - `FAITHIFY_ADMIN_EMAIL` = votre adresse administrateur
+   - `FAITHIFY_ADMIN_PASSWORD` = un mot de passe unique et privé
+   - `FAITHIFY_DRIVE_DB_URL` = (optionnel) le lien de partage Google Drive de votre fichier `faithify.sqlite` (« Tous les utilisateurs disposant du lien »).
+4. **Charger la base depuis Google Drive** : si `FAITHIFY_DRIVE_DB_URL` est défini et que le disque de Render est vide au démarrage, `server.mjs` télécharge automatiquement `faithify.sqlite` depuis ce lien avant d’ouvrir la base. Depuis la console **Administration**, un bouton **Télécharger faithify.sqlite** permet d’exporter les modifications puis de remplacer la version sur Google Drive (« Gérer les versions > Importer une nouvelle version ») sans changer le lien.
+5. **Audios sur Google Drive** : dans **Ajouter une prédication**, vous pouvez coller un lien Google Drive partagé (« Tous les utilisateurs disposant du lien ») au lieu d’importer un fichier local ; `server.mjs` diffuse alors l’audio en streaming continu via `/api/sermons/:id/audio` (avec prise en charge des requêtes `Range`).
+
+## Déploiement Azure App Service (optionnel)
 
 Créer une Web App Linux avec Node.js 22 ou plus récent et la commande de démarrage `node server.mjs`. Dans **Configuration > Application settings**, ajouter :
 

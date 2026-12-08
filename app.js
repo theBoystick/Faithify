@@ -187,6 +187,11 @@ const copy = {
   'Accept': 'Accepter',
   'Decline': 'Refuser',
   'Proposal sent to moderation.': 'Proposition envoyée à la modération.',
+  'Google Drive audio link (optional if uploading a file)': 'Lien audio Google Drive (facultatif si fichier importé)',
+  'Share the Drive file as "Anyone with the link" so Faithify can stream it.': 'Partagez le fichier Drive avec « Tous les utilisateurs disposant du lien » pour permettre la lecture.',
+  'Database backup (.sqlite)': 'Sauvegarde de la base (.sqlite)',
+  'Download faithify.sqlite': 'Télécharger faithify.sqlite',
+  'Upload this file as a new version in Google Drive to keep the same startup link on Render.': 'Importez ce fichier comme nouvelle version sur Google Drive pour conserver le même lien au démarrage sur Render.',
   'This item was unpublished in the preview.': 'Ce contenu a été dépublié dans cet aperçu.',
   'This item was republished in the preview.': 'Ce contenu a été republié dans cet aperçu.',
   'Demo sign-in only · authentication is not connected.': 'Connexion de démonstration · l’authentification n’est pas connectée.',
@@ -1524,6 +1529,8 @@ function renderUpload() {
   drop.append(audio);
   upload.append(drop);
   upload.append(el('p', 'file-name', state.pendingAudio ? (t('Selected file:') + ' ' + state.pendingAudio.name) : t('Audio only · common formats (MP3, WAV, M4A, OGG).')));
+  upload.append(field('Google Drive audio link (optional if uploading a file)', 'audioDriveUrl', '', 'url', false, 'https://drive.google.com/file/d/.../view'));
+  upload.append(el('p', 'form-note', t('Share the Drive file as "Anyone with the link" so Faithify can stream it.')));
 
   const consent = el('label', 'consent-check');
   const check = el('input', '');
@@ -1644,6 +1651,18 @@ function renderAdmin() {
     accounts.append(row);
   });
   scroll.append(accounts);
+
+  if (state.apiMode && state.role === 'admin') {
+    const dbCard = el('section', 'management-card');
+    dbCard.append(sectionHeader(t('Database backup (.sqlite)'), '', 'admin'));
+    dbCard.append(el('p', 'form-note', t('Upload this file as a new version in Google Drive to keep the same startup link on Render.')));
+    const exportLink = el('a', 'button button--secondary', t('Download faithify.sqlite'));
+    exportLink.href = '/api/admin/db-export';
+    exportLink.setAttribute('download', 'faithify.sqlite');
+    dbCard.append(exportLink);
+    scroll.append(dbCard);
+  }
+
   page.append(scroll);
   return page;
 }
@@ -2083,7 +2102,8 @@ function publishSermon(form) {
   }
   const data = new FormData(form);
   const existing = state.editingDraftId ? state.userSermons.find(item => item.id === state.editingDraftId) : null;
-  const hasAudio = Boolean(state.pendingAudio || (existing && state.audioFiles.has(existing.id)));
+  const audioDriveUrl = (data.get('audioDriveUrl') || '').toString().trim();
+  const hasAudio = Boolean(state.pendingAudio || audioDriveUrl || (existing && state.audioFiles.has(existing.id)));
   const consent = form.querySelector('[name="consent"]').checked;
   const title = data.get('title').toString().trim();
   const church = data.get('church').toString().trim() || currentLeaderChurch();

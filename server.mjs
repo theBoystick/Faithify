@@ -1,10 +1,11 @@
 import http from 'node:http';
 import { createReadStream, existsSync } from 'node:fs';
-import { mkdir, writeFile, stat, readdir } from 'node:fs/promises';
+import { mkdir, writeFile, stat, readdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { randomBytes, randomUUID, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
+import { Readable } from 'node:stream';
 import { promisify } from 'node:util';
 
 const scrypt = promisify(scryptCallback);
@@ -12,6 +13,7 @@ const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DATA = path.resolve(process.env.FAITHIFY_DATA_DIR || path.join(ROOT, 'data'));
 const AUDIO = path.resolve(process.env.FAITHIFY_AUDIO_DIR || path.join(ROOT, 'storage', 'audio'));
 const DB_FILE = path.join(DATA, 'faithify.sqlite');
+const DRIVE_DB_SOURCE = process.env.FAITHIFY_DRIVE_DB_URL || process.env.FAITHIFY_DRIVE_DB_ID || '';
 const HOST = process.env.FAITHIFY_HOST || '127.0.0.1';
 const PORT = Number(process.env.PORT || process.env.FAITHIFY_PORT || 4173);
 const MAX_AUDIO = Number(process.env.FAITHIFY_MAX_AUDIO_BYTES || 600 * 1024 * 1024);
@@ -49,8 +51,66 @@ function audit(actor,event,subject,detail) {
     .run(randomUUID(),actor||null,event,subject||null,String(detail||'').slice(0,500),now());
 }
 
+function extractDriveId(input) {
+  const raw = String(input || '').trim();
+  if (!raw) return null;
+  if (/^[A-Za-z0-9_-]{12,120}$/.test(raw)) return raw;
+  try {
+    const parsed = new URL(raw);
+    const host = parsed.hostname.toLowerCase();
+    if (!['drive.google.com', 'docs.google.com', 'drive.usercontent.google.com'].includes(host)) return null;
+    const byPath = parsed.pathname.match(/\/file\/d\/([A-Za-z0-9_-]{10,120})/);
+    if (byPath) return byPath[1];
+    const byQuery = parsed.searchParams.get('id');
+    if (byQuery && /^[A-Za-z0-9_-]{10,120}$/.test(byQuery)) return byQuery;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function openDriveStream(fileId, rangeHeader = '') {
+  const headers = { 'User-Agent': 'Faithify/0.1' };
+  if (rangeHeader) headers.Range = rangeHeader;
+  const primaryUrl = 'https://drive.usercontent.google.com/download?id=' + encodeURIComponent(fileId) + '&export=download&confirm=t';
+  let response = await fetch(primaryUrl, { headers, redirect: 'follow' });
+  const ct = (response.headers.get('content-type') || '').toLowerCase();
+  if (ct.includes('text/html')) {
+    const html = await response.text();
+    const confirmMatch = html.match(/name="confirm"\s+value="([^"]+)"/i);
+    const uuidMatch = html.match(/name="uuid"\s+value="([^"]+)"/i);
+    if (confirmMatch) {
+      const retryUrl = new URL('https://drive.usercontent.google.com/download');
+      retryUrl.searchParams.set('id', fileId);
+      retryUrl.searchParams.set('export', 'download');
+      retryUrl.searchParams.set('confirm', confirmMatch[1]);
+      if (uuidMatch) retryUrl.searchParams.set('uuid', uuidMatch[1]);
+      response = await fetch(retryUrl, { headers, redirect: 'follow' });
+    }
+  }
+  const finalType = (response.headers.get('content-type') || '').toLowerCase();
+  if (!response.ok || finalType.includes('text/html')) {
+    throw Object.assign(new Error('Fichier Google Drive inaccessible. Vérifiez que le partage est réglé sur « Tous les utilisateurs disposant du lien ».'), { status: 400 });
+  }
+  return response;
+}
+
+async function hydrateDriveDb() {
+  if (!DRIVE_DB_SOURCE || existsSync(DB_FILE)) return;
+  const driveId = extractDriveId(DRIVE_DB_SOURCE);
+  if (!driveId) throw new Error('FAITHIFY_DRIVE_DB_URL invalide : utilisez un lien ou ID Google Drive.');
+  const response = await openDriveStream(driveId);
+  const buffer = Buffer.from(await response.arrayBuffer());
+  if (buffer.length < 100 || buffer.toString('ascii', 0, 15) !== 'SQLite format 3') {
+    throw new Error('Le fichier téléchargé depuis Google Drive n’est pas une base SQLite valide.');
+  }
+  await writeFile(DB_FILE, buffer);
+  console.log('Base SQLite chargée depuis Google Drive (' + Math.round(buffer.length / 1024) + ' Ko).');
+}
+
 async function initDb() {
   await Promise.all([mkdir(DATA,{recursive:true}),mkdir(AUDIO,{recursive:true})]);
+  await hydrateDriveDb();
   const database=new DatabaseSync(DB_FILE);
   database.exec(
     "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;"+
@@ -152,6 +212,7 @@ function sermon(row) {
     durationSeconds:row.duration_seconds||0,durationLabel:formatDuration(row.duration_seconds||0),
     audioBytes:row.audio_bytes||0,originalFilename:row.original_filename,
     audioUrl:'/api/sermons/'+encodeURIComponent(row.id)+'/audio',
+    audioSource:String(row.audio_path||'').startsWith('gdrive:')?'gdrive':'local',
     cover:coverFor(topics[0]),published:row.status==='published',
     authorized:Boolean(row.rights_confirmed),status:row.status,
     uploadedBy:row.uploaded_by||'',createdAt:row.created_at,publishedAt:row.published_at||''
@@ -290,12 +351,15 @@ async function saveSermon(req,res,user,id,publish) {
   const description=String(fields.description||(existing&&existing.description)||'').trim().slice(0,1200);
   const consent=['true','on','1'].includes(String(fields.consent||'').toLowerCase())||Boolean(existing&&existing.rights_confirmed);
   const audio=files.audio;
+  const audioDriveUrl=String(fields.audioDriveUrl||'').trim();
+  const driveId=audioDriveUrl?extractDriveId(audioDriveUrl):null;
+  if(audioDriveUrl&&!driveId)return error(res,400,'Lien Google Drive invalide.');
   const parsedDate=new Date(date+'T00:00:00Z');
   const validDate=/^\d{4}-\d{2}-\d{2}$/.test(date)&&!Number.isNaN(parsedDate.valueOf())&&parsedDate.toISOString().slice(0,10)===date;
   const approvedTopics=new Set(db.prepare('SELECT name FROM topics WHERE active=1').all().map(row=>norm(row.name)));
   if(publish&&(!title||!validDate||!language||!['Français','English'].includes(language)||!topics.length||topics.some(topic=>!approvedTopics.has(norm(topic)))||!consent))
     return error(res,400,'Titre, date, langue, thème(s) et confirmation des autorisations requis.');
-  if(publish&&!audio&&!(existing&&existing.audio_path))return error(res,400,'Fichier audio requis.');
+  if(publish&&!audio&&!driveId&&!(existing&&existing.audio_path))return error(res,400,'Fichier audio ou lien Google Drive requis.');
   if(audio)validAudio(audio);
 
   let audioPath=existing?existing.audio_path:'',audioBytes=existing?existing.audio_bytes:0;
@@ -311,6 +375,20 @@ async function saveSermon(req,res,user,id,publish) {
       const byteRate=audio.buffer.readUInt32LE(28);
       duration=byteRate?Math.floor((audio.buffer.length-44)/byteRate):0;
     }
+  }else if(driveId){
+    const probe=await openDriveStream(driveId,'bytes=0-63');
+    const rangeHeader=probe.headers.get('content-range')||'';
+    const totalMatch=rangeHeader.match(/\/(\d+)$/);
+    const disp=probe.headers.get('content-disposition')||'';
+    const nameMatch=disp.match(/filename\*?=(?:UTF-8'')?"?([^";\r\n]+)"?/i);
+    const detectedName=nameMatch?decodeURIComponent(nameMatch[1]):('google-drive-'+driveId);
+    const ext=path.extname(detectedName).toLowerCase();
+    const upstreamType=(probe.headers.get('content-type')||'').split(';')[0].trim().toLowerCase();
+    if(probe.body)await probe.body.cancel().catch(()=>{});
+    audioPath='gdrive:'+driveId;
+    audioBytes=totalMatch?Number(totalMatch[1]):Number(probe.headers.get('content-length')||0);
+    mimeType=(ext&&mime[ext])||(upstreamType&&upstreamType!=='application/octet-stream'?upstreamType:'audio/mpeg');
+    filename=detectedName;
   }
   const proofPath=null,proofName=null;
   const idValue=existing?existing.id:randomUUID(),stamp=now();
@@ -356,6 +434,29 @@ function canViewAudio(row,user) {
 }
 async function streamAudio(req,res,row) {
   if(!canViewAudio(row,currentUser(req)))return error(res,404,'Audio introuvable.');
+  if(String(row.audio_path||'').startsWith('gdrive:')){
+    const driveId=row.audio_path.slice('gdrive:'.length);
+    const upstream=await openDriveStream(driveId,req.method==='HEAD'?'bytes=0-0':(req.headers.range||''));
+    const upstreamType=(upstream.headers.get('content-type')||'').split(';')[0].trim();
+    const contentType=(row.mime_type&&row.mime_type!=='application/octet-stream')?row.mime_type:(upstreamType||'audio/mpeg');
+    const outHeaders={'Content-Type':contentType,'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff','Content-Disposition':'inline'};
+    const acceptRanges=upstream.headers.get('accept-ranges');
+    const contentRange=upstream.headers.get('content-range');
+    const contentLength=upstream.headers.get('content-length');
+    if(acceptRanges)outHeaders['Accept-Ranges']=acceptRanges;
+    if(contentRange)outHeaders['Content-Range']=contentRange;
+    if(req.method==='HEAD'){
+      if(upstream.body)await upstream.body.cancel().catch(()=>{});
+      const total=contentRange&&contentRange.match(/\/(\d+)$/)?.[1];
+      if(total)outHeaders['Content-Length']=total;
+      res.writeHead(200,outHeaders);
+      return res.end();
+    }
+    if(contentLength)outHeaders['Content-Length']=contentLength;
+    res.writeHead(upstream.status===206?206:200,outHeaders);
+    if(!upstream.body)return res.end();
+    return Readable.fromWeb(upstream.body).pipe(res);
+  }
   const file=path.isAbsolute(row.audio_path)?path.resolve(row.audio_path):path.resolve(ROOT,row.audio_path);
   const permittedRoots=[AUDIO,path.join(ROOT,'Predication')].map(dir=>path.resolve(dir)+path.sep);
   if(!permittedRoots.some(root=>file.startsWith(root)))return error(res,403,'Chemin audio invalide.');
@@ -432,6 +533,18 @@ async function route(req,res) {
     if(pathname==='/api/admin/topic-proposals'){
       const user=requireUser(req,res,['admin']);if(!user)return;
       return send(res,200,{proposals:db.prepare('SELECT * FROM topic_proposals ORDER BY status,created_at DESC').all()});
+    }
+    if(pathname==='/api/admin/db-export'){
+      const user=requireUser(req,res,['admin']);if(!user)return;
+      const tmpDb=path.join(DATA,'export-'+randomUUID()+'.sqlite');
+      const escaped=tmpDb.replaceAll("'","''");
+      db.exec("VACUUM INTO '"+escaped+"'");
+      const info=await stat(tmpDb);
+      res.writeHead(200,{'Content-Type':'application/vnd.sqlite3','Content-Length':info.size,'Content-Disposition':'attachment; filename="faithify.sqlite"','Cache-Control':'no-store'});
+      if(req.method==='HEAD'){await unlink(tmpDb).catch(()=>{});return res.end();}
+      const stream=createReadStream(tmpDb);
+      stream.on('close',()=>{unlink(tmpDb).catch(()=>{});});
+      return stream.pipe(res);
     }
     const audioMatch=pathname.match(/^\/api\/sermons\/([^/]+)\/audio$/);
     if(audioMatch){
