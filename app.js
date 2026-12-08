@@ -177,6 +177,16 @@ const copy = {
   'Report closed. Content kept online.': 'Signalement clos. Contenu maintenu en ligne.',
   'Draft saved.': 'Brouillon enregistré.',
   'Sermon published in this preview.': 'Prédication publiée dans cet aperçu.',
+  'Sermon published.': 'Prédication publiée.',
+  'Enter a title, date, language, at least one topic, audio file, and authorization confirmation.': 'Renseignez le titre, la date, la langue, au moins un thème, le fichier audio et la confirmation d’autorisation.',
+  'The Faithify catalogue is getting ready.': 'Le catalogue Faithify se prépare.',
+  'Published sermons with their authorizations will appear here.': 'Les prédications publiées avec leurs autorisations apparaîtront ici.',
+  'local storage': 'stockage local',
+  'Topic proposals': 'Propositions de thèmes',
+  'No proposals to review.': 'Aucune proposition à examiner.',
+  'Accept': 'Accepter',
+  'Decline': 'Refuser',
+  'Proposal sent to moderation.': 'Proposition envoyée à la modération.',
   'This item was unpublished in the preview.': 'Ce contenu a été dépublié dans cet aperçu.',
   'This item was republished in the preview.': 'Ce contenu a été republié dans cet aperçu.',
   'Demo sign-in only · authentication is not connected.': 'Connexion de démonstration · l’authentification n’est pas connectée.',
@@ -1013,8 +1023,8 @@ function renderDiscover() {
   const sermons = visibleSermons();
   if (state.apiMode && sermons.length === 0) {
     const empty = el('div', 'empty-state');
-    empty.append(el('h3', '', 'Le catalogue Faithify se prépare.'));
-    empty.append(el('p', 'page-subtitle', 'Les prédications publiées avec leurs autorisations apparaîtront ici.'));
+    empty.append(el('h3', '', t('The Faithify catalogue is getting ready.')));
+    empty.append(el('p', 'page-subtitle', t('Published sermons with their authorizations will appear here.')));
     scroll.append(empty);
   }
   const topicCards = state.topics.slice(0, 4).map(topic => {
@@ -1450,7 +1460,7 @@ function renderUpload() {
   title.append(el('h1', '', draft ? t('Edit draft') : t('Add a sermon')));
   title.append(el('p', 'page-subtitle', t('Upload an authorized audio file to your parish library.')));
   heading.append(title);
-  heading.append(el('span', 'save-indicator', state.apiMode ? '●  ' + t('Draft') + ' · stockage local' : '●  ' + t('Draft') + ' · ' + t('local preview')));
+  heading.append(el('span', 'save-indicator', state.apiMode ? '●  ' + t('Draft') + ' · ' + t('local storage') : '●  ' + t('Draft') + ' · ' + t('local preview')));
   scroll.append(heading);
 
   const form = el('form', 'upload-form');
@@ -1577,17 +1587,17 @@ function renderAdmin() {
 
   if (state.role === 'admin') {
     const proposals = el('section', 'management-card');
-    proposals.append(sectionHeader('Propositions de thèmes', '', 'admin'));
-    if (!state.topicProposals.length) proposals.append(el('p', 'empty-note', 'Aucune proposition à examiner.'));
+    proposals.append(sectionHeader(t('Topic proposals'), '', 'admin'));
+    if (!state.topicProposals.length) proposals.append(el('p', 'empty-note', t('No proposals to review.')));
     state.topicProposals.forEach(proposal => {
       const row = el('article', 'moderation-row');
       const copyNode = el('div', 'moderation-row__copy');
       copyNode.append(el('strong', '', proposal.name));
-      copyNode.append(el('small', '', proposal.status === 'pending' ? 'À examiner' : proposal.status));
+      copyNode.append(el('small', '', proposal.status === 'pending' ? t('To review') : proposal.status));
       row.append(copyNode);
       if (proposal.status === 'pending') {
-        row.append(actionButton('Accepter', 'topic-review', 'button button--secondary', { id: proposal.id, approved: 'true' }));
-        row.append(actionButton('Refuser', 'topic-review', 'button button--danger', { id: proposal.id, approved: 'false' }));
+        row.append(actionButton(t('Accept'), 'topic-review', 'button button--secondary', { id: proposal.id, approved: 'true' }));
+        row.append(actionButton(t('Decline'), 'topic-review', 'button button--danger', { id: proposal.id, approved: 'false' }));
       }
       proposals.append(row);
     });
@@ -2239,7 +2249,7 @@ function handleAction(event) {
     const chosen = existing || raw;
     if (!existing && state.apiMode) {
       apiRequest('/api/topic-proposals', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: raw }) })
-        .then(() => notify('Proposition envoyée à la modération.')).catch(error => notify(error.message));
+        .then(() => notify(t('Proposal sent to moderation.'))).catch(error => notify(error.message));
       return;
     }
     if (!existing) state.topics.push(chosen);
@@ -2467,7 +2477,7 @@ app.addEventListener('submit', event => {
 });
 
 setInterval(() => {
-  if (!state.playing || state.audioFiles.has(state.currentId)) return;
+  if (!state.playing || state.audioFiles.has(state.currentId) || (state.apiMode && currentSermon().audioUrl)) return;
   const item = currentSermon();
   state.elapsed = state.elapsed >= item.minutes * 60 ? 0 : state.elapsed + 1;
   updatePlaybackDisplay();
