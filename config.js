@@ -1,1 +1,1 @@
-window.FAITHIFY_API_BASE = '';
+window.FAITHIFY_API_BASE = 'https://api.faithify.studio';
