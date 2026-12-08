@@ -73,3 +73,15 @@ Laisser le stockage `/home` de l’App Service activé pour conserver la base SQ
 
 Dans **Settings > Secrets and variables > Actions** du dépôt GitHub privé, ajouter `AZURE_WEBAPP_NAME` et `AZURE_WEBAPP_PUBLISH_PROFILE`. Le workflow `.github/workflows/deploy-azure.yml` déploiera ensuite chaque push sur `main`. Saisir le mot de passe administrateur uniquement dans les paramètres Azure, jamais dans GitHub ni dans un fichier du dépôt.
 
+## GitHub Pages avec le backend sur un ordinateur
+
+Le workflow `.github/workflows/deploy-pages.yml` publie uniquement l’interface web. La base SQLite, le serveur Node.js et les fichiers audio restent sur l’ordinateur qui exécute Faithify.
+
+Pour rendre l’API accessible au site public, configurer un tunnel Cloudflare vers `http://127.0.0.1:4173`, avec un sous-domaine HTTPS dédié à l’API, par exemple `api.votre-domaine`. Le tunnel ne nécessite pas d’ouvrir un port entrant sur la box, mais l’ordinateur et sa connexion Internet doivent rester actifs. Seul le port local de Faithify est publié par le tunnel.
+
+Le workflow Pages utilise `https://api.faithify.studio` pour l’API. Dans le fichier `.env` local, définir `FAITHIFY_ALLOWED_ORIGINS` avec les origines du site GitHub Pages et du domaine personnalisé. Ne jamais publier `.env` ni le mot de passe administrateur.
+
+Si un domaine Name.com est utilisé, sa zone DNS devra être gérée par Cloudflare pour associer le sous-domaine API au tunnel et le domaine du site à GitHub Pages. Le domaine doit aussi être ajouté dans les paramètres Pages du dépôt.
+
+Les audios existants restent diffusés depuis l’ordinateur. L’envoi d’un nouveau fichier audio de plus de 100 Mo à travers Cloudflare peut dépasser la limite de requête de l’offre gratuite ; pour ces gros fichiers, le formulaire peut utiliser les liens Google Drive déjà pris en charge par le backend.
+

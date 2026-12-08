@@ -19,6 +19,7 @@ const PORT = Number(process.env.PORT || process.env.FAITHIFY_PORT || 4173);
 const MAX_AUDIO = Number(process.env.FAITHIFY_MAX_AUDIO_BYTES || 600 * 1024 * 1024);
 const MAX_BODY = MAX_AUDIO + 2 * 1024 * 1024;
 const COOKIE = 'faithify.sid';
+const ALLOWED_ORIGINS = new Set(String(process.env.FAITHIFY_ALLOWED_ORIGINS || '').split(',').map(value => value.trim()).filter(Boolean));
 const sessions = new Map();
 const failures = new Map();
 const audioExt = new Set(['.wav','.mp3','.m4a','.mp4','.aac','.ogg','.oga','.flac','.opus']);
@@ -248,8 +249,22 @@ function sameOrigin(req,res) {
   const origin=req.headers.origin;
   if(!origin)return true;
   const expected=(req.socket.encrypted?'https':'http')+'://'+req.headers.host;
-  if(origin!==expected){error(res,403,'Origine refusée.');return false;}
+  if(origin!==expected&&!ALLOWED_ORIGINS.has(origin)){error(res,403,'Origine refusée.');return false;}
   return true;
+}
+function addCors(req,res) {
+  const origin=req.headers.origin;
+  if(!origin||!ALLOWED_ORIGINS.has(origin))return;
+  res.setHeader('Access-Control-Allow-Origin',origin);
+  res.setHeader('Access-Control-Allow-Credentials','true');
+  res.setHeader('Access-Control-Allow-Methods','GET, HEAD, POST, PATCH, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers','Content-Type, Range');
+  res.setHeader('Access-Control-Expose-Headers','Accept-Ranges, Content-Range, Content-Length');
+  res.setHeader('Vary','Origin');
+}
+function cookieAttributes(req) {
+  const secure=req.socket.encrypted||req.headers['x-forwarded-proto']==='https'||/^https:\/\//i.test(req.headers.origin||'');
+  return '; Path=/; HttpOnly; SameSite='+(secure?'None':'Strict')+(secure?'; Secure':'');
 }
 async function bodyBuffer(req,limit) {
   const declared=Number(req.headers['content-length']||0);
@@ -477,7 +492,7 @@ async function streamAudio(req,res,row) {
 }
 
 async function serveStatic(req,res,pathname) {
-  const routes={'/':['index.html','text/html; charset=utf-8'],'/index.html':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/styles.css':['styles.css','text/css; charset=utf-8'],'/faithify.png':['faithify.png','image/png'],'/assets/faithify-mark.svg':['assets/faithify-mark.svg','image/svg+xml']};
+  const routes={'/':['index.html','text/html; charset=utf-8'],'/index.html':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/config.js':['config.js','text/javascript; charset=utf-8'],'/styles.css':['styles.css','text/css; charset=utf-8'],'/faithify.png':['faithify.png','image/png'],'/assets/faithify-mark.svg':['assets/faithify-mark.svg','image/svg+xml']};
   const route=routes[pathname];
   if(!route)return error(res,404,'Page introuvable.');
   try{const file=path.join(ROOT,route[0]);const info=await stat(file);res.writeHead(200,{'Content-Type':route[1],'Content-Length':info.size,'Cache-Control':'no-cache','X-Content-Type-Options':'nosniff'});if(req.method==='HEAD')return res.end();return createReadStream(file).pipe(res);}
@@ -485,6 +500,7 @@ async function serveStatic(req,res,pathname) {
 }
 
 async function route(req,res) {
+  addCors(req,res);
   const url=new URL(req.url,'http://localhost');
   const pathname=decodeURIComponent(url.pathname);
   if(req.method==='GET'||req.method==='HEAD'){
@@ -584,12 +600,11 @@ async function route(req,res) {
     const token=randomBytes(32).toString('base64url');
     sessions.set(token,{userId:row.id,expires:Date.now()+8*60*60*1000});
     audit(row.id,'auth.login');
-    const secure=req.socket.encrypted?'; Secure':'';
-    return send(res,200,{user:rowUser(row)},{'Set-Cookie':COOKIE+'='+encodeURIComponent(token)+'; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800'+secure});
+    return send(res,200,{user:rowUser(row)},{'Set-Cookie':COOKIE+'='+encodeURIComponent(token)+cookieAttributes(req)+'; Max-Age=28800'});
   }
   if(pathname==='/api/auth/logout'&&req.method==='POST'){
     sessions.delete(cookies(req));
-    return send(res,200,{ok:true},{'Set-Cookie':COOKIE+'=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0'});
+    return send(res,200,{ok:true},{'Set-Cookie':COOKIE+'='+cookieAttributes(req)+'; Max-Age=0'});
   }
   if(pathname==='/api/sermons'&&req.method==='POST'){
     const user=requireUser(req,res,['admin','publisher']);if(!user)return;

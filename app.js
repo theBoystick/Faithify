@@ -1,7 +1,12 @@
 /* Faithify front-end prototype. Catalogue, uploads, and moderation are local in-memory demos. */
 const app = document.getElementById('app');
 const markPath = 'faithify.png';
+const apiBase = String(window.FAITHIFY_API_BASE || '').replace(/\/+$/, '');
 let activeAudio = null;
+
+function apiUrl(path) {
+  return apiBase ? new URL(path, apiBase + '/').href : path;
+}
 
 const copy = {
   'Search sermons, speakers, churches…': 'Rechercher une prédication, un prédicateur, une paroisse…',
@@ -499,7 +504,9 @@ function setPlaying(id) {
   if (audioUrl) {
     if (!activeAudio || activeAudio.src !== new URL(audioUrl, location.href).href) {
       if (activeAudio) activeAudio.pause();
-      activeAudio = new Audio(audioUrl);
+      activeAudio = new Audio();
+      activeAudio.crossOrigin = 'use-credentials';
+      activeAudio.src = apiUrl(audioUrl);
       activeAudio.volume = state.volume;
       activeAudio.addEventListener('timeupdate', () => {
         state.elapsed = Math.floor(activeAudio.currentTime);
@@ -2433,7 +2440,7 @@ function updatePlaybackDisplay() {
 }
 
 async function apiRequest(path, options = {}) {
-  const response = await fetch(path, { credentials: 'same-origin', ...options });
+  const response = await fetch(apiUrl(path), { credentials: 'include', ...options });
   const data = response.status === 204 ? {} : await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || 'La requête a échoué.');
   return data;
