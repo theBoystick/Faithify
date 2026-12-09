@@ -12,12 +12,14 @@ const scrypt = promisify(scryptCallback);
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const DATA = path.resolve(process.env.FAITHIFY_DATA_DIR || path.join(ROOT, 'data'));
 const AUDIO = path.resolve(process.env.FAITHIFY_AUDIO_DIR || path.join(ROOT, 'storage', 'audio'));
+const IMAGES = path.resolve(process.env.FAITHIFY_IMAGE_DIR || path.join(ROOT, 'storage', 'images'));
+const MAX_IMAGE = 5 * 1024 * 1024;
 const DB_FILE = path.join(DATA, 'faithify.sqlite');
 const DRIVE_DB_SOURCE = process.env.FAITHIFY_DRIVE_DB_URL || process.env.FAITHIFY_DRIVE_DB_ID || '';
 const HOST = process.env.FAITHIFY_HOST || '127.0.0.1';
 const PORT = Number(process.env.PORT || process.env.FAITHIFY_PORT || 4173);
 const MAX_AUDIO = Number(process.env.FAITHIFY_MAX_AUDIO_BYTES || 600 * 1024 * 1024);
-const MAX_BODY = MAX_AUDIO + 2 * 1024 * 1024;
+const MAX_BODY = MAX_AUDIO + MAX_IMAGE + 2 * 1024 * 1024;
 const COOKIE = 'faithify.sid';
 const ALLOWED_ORIGINS = new Set(String(process.env.FAITHIFY_ALLOWED_ORIGINS || '').split(',').map(value => value.trim()).filter(Boolean));
 const sessions = new Map();
@@ -110,7 +112,7 @@ async function hydrateDriveDb() {
 }
 
 async function initDb() {
-  await Promise.all([mkdir(DATA,{recursive:true}),mkdir(AUDIO,{recursive:true})]);
+  await Promise.all([mkdir(DATA,{recursive:true}),mkdir(AUDIO,{recursive:true}),mkdir(IMAGES,{recursive:true})]);
   await hydrateDriveDb();
   const database=new DatabaseSync(DB_FILE);
   database.exec(
@@ -125,6 +127,8 @@ async function initDb() {
     "CREATE TABLE IF NOT EXISTS topic_proposals(id TEXT PRIMARY KEY,name TEXT NOT NULL,normalized TEXT NOT NULL,proposed_by TEXT REFERENCES users(id),status TEXT NOT NULL DEFAULT 'pending',created_at TEXT NOT NULL,reviewed_by TEXT REFERENCES users(id));"+
     "CREATE TABLE IF NOT EXISTS audit_log(id TEXT PRIMARY KEY,actor_id TEXT REFERENCES users(id),event TEXT NOT NULL,subject_id TEXT,detail TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL);"
   );
+  database.exec("CREATE TABLE IF NOT EXISTS listener_items(visitor TEXT NOT NULL,kind TEXT NOT NULL,item_key TEXT NOT NULL,position INTEGER NOT NULL DEFAULT 0,updated_at TEXT NOT NULL,PRIMARY KEY(visitor,kind,item_key)); CREATE INDEX IF NOT EXISTS listener_recent ON listener_items(visitor,kind,updated_at DESC);");
+  if (!database.prepare('PRAGMA table_info(sermons)').all().some(column => column.name === 'cover_path')) database.exec('ALTER TABLE sermons ADD COLUMN cover_path TEXT');
   for (const name of ['Amour','Foi','Prière','Espérance','Famille']) {
     database.prepare('INSERT OR IGNORE INTO topics(id,name,created_at) VALUES(?,?,?)').run(slug(name),name,now());
   }
@@ -214,7 +218,7 @@ function sermon(row) {
     audioBytes:row.audio_bytes||0,originalFilename:row.original_filename,
     audioUrl:'/api/sermons/'+encodeURIComponent(row.id)+'/audio',
     audioSource:String(row.audio_path||'').startsWith('gdrive:')?'gdrive':'local',
-    cover:coverFor(topics[0]),published:row.status==='published',
+    cover:coverFor(topics[0]),coverUrl:row.cover_path?'/api/sermons/'+encodeURIComponent(row.id)+'/cover':null,published:row.status==='published',
     authorized:Boolean(row.rights_confirmed),status:row.status,
     uploadedBy:row.uploaded_by||'',createdAt:row.created_at,publishedAt:row.published_at||''
   };
@@ -248,7 +252,8 @@ function requireUser(req,res,roles=[]) {
 function sameOrigin(req,res) {
   const origin=req.headers.origin;
   if(!origin)return true;
-  const expected=(req.socket.encrypted?'https':'http')+'://'+req.headers.host;
+  const forwardedProto=String(req.headers['x-forwarded-proto']||'').split(',')[0].trim();
+  const expected=(req.socket.encrypted||forwardedProto==='https'?'https':'http')+'://'+req.headers.host;
   if(origin!==expected&&!ALLOWED_ORIGINS.has(origin)){error(res,403,'Origine refusée.');return false;}
   return true;
 }
@@ -265,6 +270,31 @@ function addCors(req,res) {
 function cookieAttributes(req) {
   const secure=req.socket.encrypted||req.headers['x-forwarded-proto']==='https'||/^https:\/\//i.test(req.headers.origin||'');
   return '; Path=/; HttpOnly; SameSite='+(secure?'None':'Strict')+(secure?'; Secure':'');
+}
+// Pseudonymous visitor cookie: listening remains possible without an account.
+function visitorId(req,res) {
+  const raw=(req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('faithify.visitor='));
+  const candidate=raw?raw.slice('faithify.visitor='.length):'';
+  if(/^[a-f0-9]{64}$/.test(candidate))return candidate;
+  const id=randomBytes(32).toString('hex');
+  res.setHeader('Set-Cookie','faithify.visitor='+id+cookieAttributes(req)+'; Max-Age=31536000');
+  return id;
+}
+function visitorLibrary(visitor) {
+  const rows=db.prepare('SELECT kind,item_key,position,updated_at FROM listener_items WHERE visitor=? ORDER BY updated_at DESC').all(visitor);
+  const result={favorites:[],later:[],collections:[],speakers:[],history:[]};
+  for(const r of rows){
+    if(['favorite','later','progress'].includes(r.kind)){
+      const found=db.prepare("SELECT id FROM sermons WHERE id=? AND status='published' AND rights_confirmed=1").get(r.item_key);
+      if(!found)continue;
+    }
+    if(r.kind==='favorite')result.favorites.push(r.item_key);
+    if(r.kind==='later')result.later.push(r.item_key);
+    if(r.kind==='collection')result.collections.push(r.item_key);
+    if(r.kind==='speaker')result.speakers.push(r.item_key);
+    if(r.kind==='progress')result.history.push({id:r.item_key,position:r.position,updatedAt:r.updated_at});
+  }
+  return result;
 }
 async function bodyBuffer(req,limit) {
   const declared=Number(req.headers['content-length']||0);
@@ -318,6 +348,16 @@ function validAudio(file) {
     :ext==='.mp3'?b.toString('ascii',0,3)==='ID3'||(b[0]===255&&(b[1]&224)===224)
     :ext==='.aac'?b[0]===255&&(b[1]&246)===240:true;
   if(!okay)throw Object.assign(new Error('Le contenu ne correspond pas à l’extension audio.'),{status:415});
+  return ext;
+}
+function validImage(file) {
+  if (!file || !file.buffer.length) throw Object.assign(new Error('Image vide.'), {status:400});
+  if (file.buffer.length > MAX_IMAGE) throw Object.assign(new Error('Image trop volumineuse (5 Mo maximum).'), {status:413});
+  const b=file.buffer, ext=path.extname(file.filename).toLowerCase();
+  const okay=(['.jpg','.jpeg'].includes(ext)&&b.length>=3&&b[0]===0xff&&b[1]===0xd8&&b[2]===0xff)
+    ||(ext==='.png'&&b.length>=8&&b.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))
+    ||(ext==='.webp'&&b.length>=12&&b.toString('ascii',0,4)==='RIFF'&&b.toString('ascii',8,12)==='WEBP');
+  if(!okay)throw Object.assign(new Error('Image invalide : JPEG, PNG ou WebP uniquement.'),{status:415});
   return ext;
 }
 async function saveFile(file,folder,validator) {
@@ -376,6 +416,7 @@ async function saveSermon(req,res,user,id,publish) {
     return error(res,400,'Titre, date, langue, thème(s) et confirmation des autorisations requis.');
   if(publish&&!audio&&!driveId&&!(existing&&existing.audio_path))return error(res,400,'Fichier audio ou lien Google Drive requis.');
   if(audio)validAudio(audio);
+  if(files.cover)validImage(files.cover);
 
   let audioPath=existing?existing.audio_path:'',audioBytes=existing?existing.audio_bytes:0;
   let mimeType=existing?existing.mime_type:'',duration=existing?existing.duration_seconds:0;
@@ -413,6 +454,10 @@ async function saveSermon(req,res,user,id,publish) {
   const sql='INSERT INTO sermons(id,title,speaker,church_id,church_name,sermon_date,language,topics_json,passage,description,audio_path,original_filename,duration_seconds,audio_bytes,mime_type,proof_path,proof_name,rights_confirmed,status,uploaded_by,created_at,updated_at,published_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) '+
     'ON CONFLICT(id) DO UPDATE SET title=excluded.title,speaker=excluded.speaker,church_id=excluded.church_id,church_name=excluded.church_name,sermon_date=excluded.sermon_date,language=excluded.language,topics_json=excluded.topics_json,passage=excluded.passage,description=excluded.description,audio_path=excluded.audio_path,original_filename=excluded.original_filename,duration_seconds=excluded.duration_seconds,audio_bytes=excluded.audio_bytes,mime_type=excluded.mime_type,proof_path=excluded.proof_path,proof_name=excluded.proof_name,rights_confirmed=excluded.rights_confirmed,status=excluded.status,uploaded_by=excluded.uploaded_by,updated_at=excluded.updated_at,published_at=excluded.published_at';
   db.prepare(sql).run(idValue,title||'Brouillon sans titre',speaker,church.id,church.name,date||null,language||null,JSON.stringify(topics),passage,description,audioPath,filename,duration,audioBytes,mimeType,proofPath,proofName,rights,status,user.id,existing?existing.created_at:stamp,stamp,publishedAt);
+  if(files.cover){
+    const coverPath=await saveFile(files.cover,IMAGES,validImage);
+    db.prepare('UPDATE sermons SET cover_path=? WHERE id=?').run(path.basename(coverPath),idValue);
+  }
   audit(user.id,publish?'sermon.published':'sermon.draft.saved',idValue,church.name);
   return send(res,existing?200:201,{sermon:sermon(db.prepare('SELECT * FROM sermons WHERE id=?').get(idValue))});
 }
@@ -492,7 +537,7 @@ async function streamAudio(req,res,row) {
 }
 
 async function serveStatic(req,res,pathname) {
-  const routes={'/':['index.html','text/html; charset=utf-8'],'/index.html':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/config.js':['config.js','text/javascript; charset=utf-8'],'/styles.css':['styles.css','text/css; charset=utf-8'],'/faithify.png':['faithify.png','image/png'],'/assets/faithify-mark.svg':['assets/faithify-mark.svg','image/svg+xml']};
+  const routes={'/':['index.html','text/html; charset=utf-8'],'/index.html':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/config.js':['config.js','text/javascript; charset=utf-8'],'/styles.css':['styles.css','text/css; charset=utf-8'],'/faithify.png':['faithify.png','image/png'],'/assets/faithify-mark.svg':['assets/faithify-mark.svg','image/svg+xml'],'/assets/placeholder.svg':['assets/placeholder.svg','image/svg+xml']};
   const route=routes[pathname];
   if(!route)return error(res,404,'Page introuvable.');
   try{const file=path.join(ROOT,route[0]);const info=await stat(file);res.writeHead(200,{'Content-Type':route[1],'Content-Length':info.size,'Cache-Control':'no-cache','X-Content-Type-Options':'nosniff'});if(req.method==='HEAD')return res.end();return createReadStream(file).pipe(res);}
@@ -505,6 +550,7 @@ async function route(req,res) {
   const pathname=decodeURIComponent(url.pathname);
   if(req.method==='GET'||req.method==='HEAD'){
     if(pathname==='/api/health')return send(res,200,{ok:true,service:'faithify-local',now:now()});
+    if(pathname==='/api/listener/library')return send(res,200,visitorLibrary(visitorId(req,res)),{'Cache-Control':'no-store'});
     if(pathname==='/api/auth/me')return send(res,200,{user:currentUser(req)});
     if(pathname==='/api/sermons'){
       const sermons=publicSermons(url);
@@ -562,6 +608,17 @@ async function route(req,res) {
       stream.on('close',()=>{unlink(tmpDb).catch(()=>{});});
       return stream.pipe(res);
     }
+    const coverMatch=pathname.match(/^\/api\/sermons\/([^/]+)\/cover$/);
+    if(coverMatch){
+      const row=db.prepare('SELECT * FROM sermons WHERE id=?').get(coverMatch[1]);
+      const user=currentUser(req);
+      if(!row||!row.cover_path||!(row.status==='published'&&row.rights_confirmed||user&&(user.role==='admin'||user.churchId===row.church_id)))return error(res,404,'Image introuvable.');
+      const filename=path.basename(row.cover_path);
+      if(filename!==row.cover_path)return error(res,404,'Image introuvable.');
+      const contentType={'.jpg':'image/jpeg','.jpeg':'image/jpeg','.png':'image/png','.webp':'image/webp'}[path.extname(filename).toLowerCase()];
+      if(!contentType)return error(res,404,'Image introuvable.');
+      try {const file=path.join(IMAGES,filename),info=await stat(file);res.writeHead(200,{'Content-Type':contentType,'Content-Length':info.size,'Cache-Control':'private, no-cache','X-Content-Type-Options':'nosniff'});if(req.method==='HEAD')return res.end();return createReadStream(file).pipe(res);}catch{return error(res,404,'Image introuvable.');}
+    }
     const audioMatch=pathname.match(/^\/api\/sermons\/([^/]+)\/audio$/);
     if(audioMatch){
       const row=db.prepare('SELECT * FROM sermons WHERE id=?').get(audioMatch[1]);
@@ -581,6 +638,21 @@ async function route(req,res) {
   if(req.method==='OPTIONS'){res.writeHead(204,{'Allow':'GET, HEAD, POST, PATCH, OPTIONS'});return res.end();}
   if(!sameOrigin(req,res))return;
 
+  if(pathname==='/api/listener/library'&&req.method==='POST'){
+    const data=await bodyJson(req), kind=String(data.kind||''), key=String(data.key||'').trim();
+    if(!['favorite','later','progress','collection','speaker'].includes(kind)||!key||key.length>180)return error(res,400,'Élément invalide.');
+    if(['favorite','later','progress'].includes(kind)){
+      if(!db.prepare("SELECT id FROM sermons WHERE id=? AND status='published' AND rights_confirmed=1").get(key))return error(res,404,'Prédication indisponible.');
+    }else if(kind==='collection'){
+      if(!db.prepare('SELECT id FROM topics WHERE name=? AND active=1').get(key))return error(res,404,'Thème indisponible.');
+    }else if(!db.prepare("SELECT id FROM sermons WHERE speaker=? AND status='published' AND rights_confirmed=1 LIMIT 1").get(key))return error(res,404,'Prédicateur indisponible.');
+    if(kind!=='progress'&&typeof data.active!=='boolean')return error(res,400,'État invalide.');
+    if(kind==='progress'&&(!Number.isFinite(data.position)||data.position<0||data.position>86400))return error(res,400,'Position invalide.');
+    const visitor=visitorId(req,res);
+    if(kind!=='progress'&&!data.active)db.prepare('DELETE FROM listener_items WHERE visitor=? AND kind=? AND item_key=?').run(visitor,kind,key);
+    else db.prepare('INSERT INTO listener_items(visitor,kind,item_key,position,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(visitor,kind,item_key) DO UPDATE SET position=excluded.position,updated_at=excluded.updated_at').run(visitor,kind,key,kind==='progress'?Math.floor(data.position):0,now());
+    return send(res,200,{ok:true},{'Cache-Control':'no-store'});
+  }
   if(pathname==='/api/auth/login'&&req.method==='POST'){
     const data=await bodyJson(req),email=String(data.email||'').trim().toLowerCase();
     const key=String(req.socket.remoteAddress)+':'+email;

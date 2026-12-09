@@ -21,7 +21,7 @@ Au tout premier démarrage, un compte administrateur local est créé et son mot
 - API HTTP en Node.js et base SQLite persistante.
 - Connexion par session, mots de passe hachés avec scrypt, rôles administrateur et responsable de paroisse.
 - Catalogue public limité aux audios publiés après confirmation des droits par le responsable.
-- Recherche par métadonnées, filtres, thèmes et tri par pertinence; les écoutes ne servent pas au classement.
+- Recherche par métadonnées et filtres (paroisse, langue, thème et date); les écoutes ne servent pas au classement.
 - Import d’audios, sauvegarde de brouillons, publication conditionnée par les métadonnées et les autorisations.
 - Diffusion audio avec requêtes HTTP Range pour la lecture et le déplacement dans la piste; aucune route de téléchargement n’est proposée.
 - Signalements, gestion de comptes paroissiaux, propositions de thèmes, dépublication et journal d’audit.
@@ -30,7 +30,7 @@ Au tout premier démarrage, un compte administrateur local est créé et son mot
 
 Un fichier audio local présent dans `Predication/` est importé à la première ouverture de la base comme **brouillon privé**. Son nom et son contenu ne sont pas inclus dans le dépôt GitHub ni dans le déploiement Render. Pour le publier, le responsable devra ajouter l’audio depuis l’espace responsable, compléter les informations requises et confirmer qu’il peut être diffusé.
 
-Les autres prédications de démonstration ne sont pas renvoyées par l’API et ne s’affichent pas en mode serveur.
+Le frontend ne fournit pas de fausses prédications : il affiche les données publiées de l’API. Voir INTEGRATION-DESIGN.md pour la nouvelle interface et ses limites.
 
 ## Paramètres
 

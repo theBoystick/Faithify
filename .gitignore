@@ -12,3 +12,8 @@ storage/audio/*
 Predication/
 *.pdf
 *.log
+
+storage/images/*
+!storage/images/.gitkeep
+storage/permissions/*
+!storage/permissions/.gitkeep

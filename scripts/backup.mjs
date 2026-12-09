@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const data = path.resolve(process.env.FAITHIFY_DATA_DIR || path.join(root, 'data'));
 const audio = path.resolve(process.env.FAITHIFY_AUDIO_DIR || path.join(root, 'storage', 'audio'));
+const images = path.resolve(process.env.FAITHIFY_IMAGE_DIR || path.join(root, 'storage', 'images'));
 const destination = path.join(data, 'backups', new Date().toISOString().replaceAll(':', '-'));
 await mkdir(destination, { recursive: true });
 const sourceDb = path.join(data, 'faithify.sqlite');
@@ -17,7 +18,7 @@ try {
 } finally {
   db.close();
 }
-for (const [source, target] of [[audio, path.join(destination, 'storage', 'audio')], [path.join(root, 'Predication'), path.join(destination, 'Predication')]]) {
+for (const [source, target] of [[audio, path.join(destination, 'storage', 'audio')], [images, path.join(destination, 'storage', 'images')], [path.join(root, 'Predication'), path.join(destination, 'Predication')]]) {
   try {
     await cp(source, target, { recursive: true, errorOnExist: true });
   } catch (error) {
